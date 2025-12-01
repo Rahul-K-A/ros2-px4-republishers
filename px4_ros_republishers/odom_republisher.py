@@ -14,7 +14,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPo
 
 from px4_msgs.msg import VehicleOdometry
 from nav_msgs.msg import Odometry
-from geometry_msgs.msg import Quaternion, Vector3, TransformStamped
+from geometry_msgs.msg import Quaternion, Vector3, TransformStamped, PoseWithCovarianceStamped
 from rosgraph_msgs.msg import Clock
 import numpy as np
 import quaternion
@@ -39,6 +39,7 @@ class OdometryRepublisher(Node):
         #TODO add a parameter to check is use_sim_time is enabled
         # If disabled, then just use node.time().now()
         self.current_time = None
+        self.initial_pose_published = False
         
         # Configure QoS profile for PX4 communication
         qos_profile = QoSProfile(
@@ -71,12 +72,27 @@ class OdometryRepublisher(Node):
             10
         )
         
+        # Publisher for rtabmap odometry
+        self.rtabmap_odom_publisher = self.create_publisher(
+            Odometry,
+            '/rtabmap/odom',
+            10
+        )
+        
+        # Publisher for rtabmap initial pose
+        self.rtabmap_initialpose_publisher = self.create_publisher(
+            PoseWithCovarianceStamped,
+            '/rtabmap/initialpose',
+            10
+        )
+        
         # TF broadcaster
         self.tf_broadcaster = TransformBroadcaster(self)
         
         self.get_logger().info('Odometry Republisher Node Started')
         self.get_logger().info('Subscribing to: /fmu/out/vehicle_odometry')
         self.get_logger().info('Publishing to: /republisher/odom (ENU/FLU format)')
+        self.get_logger().info('Publishing to: /rtabmap/odom (ENU/FLU format)')
         self.get_logger().info('Broadcasting TF: start_point -> odom_link')
 
     def clock_callback(self, msg):
@@ -106,7 +122,7 @@ class OdometryRepublisher(Node):
             # Convert NED to ENU
             pos_ned = np.array([msg.position[0], msg.position[1], msg.position[2]])
             pos_enu = ned2enuPosition(pos_ned)
-            print(pos_enu)
+            # print(pos_enu)
             odom_msg.pose.pose.position.x = float(pos_enu[0])
             odom_msg.pose.pose.position.y = float(pos_enu[1])
             odom_msg.pose.pose.position.z = float(pos_enu[2])
@@ -181,6 +197,18 @@ class OdometryRepublisher(Node):
         
         # Publish the converted odometry
         self.odom_publisher.publish(odom_msg)
+        self.rtabmap_odom_publisher.publish(odom_msg)
+        
+        # Publish initial pose to rtabmap on first callback only
+        if not self.initial_pose_published:
+            initial_pose_msg = PoseWithCovarianceStamped()
+            initial_pose_msg.header = odom_msg.header
+            initial_pose_msg.header.frame_id = "base_link"
+            initial_pose_msg.pose.pose = odom_msg.pose.pose
+            initial_pose_msg.pose.covariance = odom_msg.pose.covariance
+            self.rtabmap_initialpose_publisher.publish(initial_pose_msg)
+            self.initial_pose_published = True
+            self.get_logger().info('Published initial pose to /rtabmap/initialpose')
         
         # Broadcast TF transform
         t = TransformStamped()
