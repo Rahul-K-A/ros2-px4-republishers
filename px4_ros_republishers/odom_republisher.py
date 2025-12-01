@@ -15,6 +15,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPo
 from px4_msgs.msg import VehicleOdometry
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Quaternion, Vector3, TransformStamped
+from rosgraph_msgs.msg import Clock
 import numpy as np
 import quaternion
 from tf2_ros import TransformBroadcaster
@@ -34,12 +35,25 @@ class OdometryRepublisher(Node):
     def __init__(self):
         super().__init__('odometry_republisher')
         
+        # Store the latest clock time
+        #TODO add a parameter to check is use_sim_time is enabled
+        # If disabled, then just use node.time().now()
+        self.current_time = None
+        
         # Configure QoS profile for PX4 communication
         qos_profile = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
             history=HistoryPolicy.KEEP_LAST,
             depth=10
+        )
+        
+        # Subscriber to /clock topic
+        self.clock_subscriber = self.create_subscription(
+            Clock,
+            '/clock',
+            self.clock_callback,
+            10
         )
         
         # Subscriber to PX4 VehicleOdometry
@@ -53,7 +67,7 @@ class OdometryRepublisher(Node):
         # Publisher for converted odometry in NED/FLU format
         self.odom_publisher = self.create_publisher(
             Odometry,
-            '/odom',
+            '/republisher/odom',
             10
         )
         
@@ -62,8 +76,15 @@ class OdometryRepublisher(Node):
         
         self.get_logger().info('Odometry Republisher Node Started')
         self.get_logger().info('Subscribing to: /fmu/out/vehicle_odometry')
-        self.get_logger().info('Publishing to: /odom (ENU/FLU format)')
+        self.get_logger().info('Publishing to: /republisher/odom (ENU/FLU format)')
         self.get_logger().info('Broadcasting TF: start_point -> odom_link')
+
+    def clock_callback(self, msg):
+        """
+        Callback for /clock messages.
+        Stores the latest simulation time.
+        """
+        self.current_time = msg.clock
 
     def odom_callback(self, msg):
         """
@@ -73,10 +94,13 @@ class OdometryRepublisher(Node):
         # Create standard ROS Odometry message
         odom_msg = Odometry()
         
-        # Set header
-        odom_msg.header.stamp = self.get_clock().now().to_msg()
-        odom_msg.header.frame_id = 'start_point'  # ENU world frame
-        odom_msg.child_frame_id = 'odom_link'
+        # Set header with clock time if available, otherwise use system time
+        if self.current_time is not None:
+            odom_msg.header.stamp = self.current_time
+        else:
+            odom_msg.header.stamp = self.get_clock().now().to_msg()
+        odom_msg.header.frame_id = 'world'  # ENU world frame
+        odom_msg.child_frame_id = 'base_link'
         # Convert position from NED to ENU
         if msg.pose_frame == VehicleOdometry.POSE_FRAME_NED:
             # Convert NED to ENU
@@ -160,8 +184,12 @@ class OdometryRepublisher(Node):
         
         # Broadcast TF transform
         t = TransformStamped()
-        # Use current time
-        t.header.stamp = self.get_clock().now().to_msg()
+        # Use the same timestamp as the odometry message
+        if self.current_time is not None:
+            t.header.stamp = self.current_time
+        else:
+            # TODO: Add if statement with use_sim_time here
+            t.header.stamp = self.get_clock().now().to_msg()
         t.header.frame_id = 'world'
         t.child_frame_id = 'base_link'
         
